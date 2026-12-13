@@ -21,8 +21,11 @@ jobs:
     - name: Fix compatibility with NDK r27...
       run: |
         echo "Applying NDK r27 compatibility fixes..."
-        # إزالة خيار -mfloat-abi المسبب للمشكلة لمعمارية arm64 من جميع ملفات .mk
-        find . -type f -name "*.mk" -exec sed -i '/-mfloat-abi=/d' {} +
+        # حذف العلم فقط وليس السطر بالكامل
+        find . -type f -name "*.mk" -exec sed -i -E 's/-mfloat-abi=[a-zA-Z0-9]+//g; s/-mthumb//g' {} +
+
+    - name: Verify flags
+      run: grep -n "FASTMAN92_CODE\|-D__AML" Android.mk
 
     - name: Building ARMPatch...
       run: |
