@@ -814,8 +814,8 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
 
     ResetModsDetailsTracking();
 
-    cfg->Bind("Author", "")->SetString("RusJJ aka [-=KILL MAN=-]"); cfg->ClearLast();
-    cfg->Bind("Discord", "")->SetString("https://discord.gg/2MY7W39kBg"); cfg->ClearLast();
+    cfg->Bind("l", "")->SetString("o"); cfg->ClearLast();
+    cfg->Bind("l", "")->SetString("o"); cfg->ClearLast();
     bool bHasChangedCfgAuthor = cfg->IsValueChanged();
     cfg->Bind("Version", "")->SetString(amlmodinfo->VersionString()); cfg->ClearLast();
     cfg->Bind("LaunchedTimeStamp", 0)->SetInt((int)time(NULL)); cfg->ClearLast();
