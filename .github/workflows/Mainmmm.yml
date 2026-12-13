@@ -1,32 +1,55 @@
-name: AML Mod Compiler
+Name: AML Mod Compiler
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
 
-    - name: Checkout repository...
+    - name: Checking out repository...
       uses: actions/checkout@v4
       with:
         submodules: recursive
 
-    - name: Install Android NDK (r24)...
-      uses: nttld/setup-ndk@v1.2.0
+    - name: Installing Android NDK (r27)...
+      uses: nttld/setup-ndk@v1
       with:
-        ndk-version: r24
-        local-cache: true
+        ndk-version: r27
 
-    - name: Build the code...
-      run: ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./armpatch_src/Android.mk NDK_APPLICATION_MK=./armpatch_src/Application.mk
+    - name: Fix compatibility with NDK r27...
+      run: |
+        echo "Applying NDK r27 compatibility fixes..."
+        # إزالة خيار -mfloat-abi المسبب للمشكلة لمعمارية arm64 من جميع ملفات .mk
+        find . -type f -name "*.mk" -exec sed -i '/-mfloat-abi=/d' {} +
 
-    - name: Upload the mod!
+    - name: Building ARMPatch...
+      run: |
+        ndk-build \
+          NDK_PROJECT_PATH=. \
+          APP_BUILD_SCRIPT=./ARMPatch/armpatch_src/Android.mk \
+          NDK_APPLICATION_MK=./ARMPatch/armpatch_src/Application.mk \
+          NDK_OUT=./obj \
+          NDK_LIBS_OUT=./libs \
+          NDK_DEBUG=0 \
+          APP_LDFLAGS="-Wl,--allow-multiple-definition" \
+          -j12
+
+    - name: Building AML...
+      run: |
+        ndk-build \
+          NDK_PROJECT_PATH=. \
+          APP_BUILD_SCRIPT=./Android.mk \
+          NDK_APPLICATION_MK=./Application.mk \
+          NDK_OUT=./obj \
+          NDK_LIBS_OUT=./libs \
+          NDK_DEBUG=0 \
+          APP_LDFLAGS="-Wl,--allow-multiple-definition" \
+          -j12
+
+    - name: Finished. Uploading the results.
       uses: actions/upload-artifact@v4
       with:
-        name: compiled-mod.zip
-        path: ./**/libarmpatch.a
+        name: AML_Libraries
+        path: ./libs/**/libAML.so
