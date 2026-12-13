@@ -176,9 +176,11 @@ std::unordered_map<std::string, jobject> g_InjectedInstances;
 static ModInfo modinfoLocal("net.rusjj.aml", "AML Core", "1.4.1", "RusJJ aka [-=KILL MAN=-]");
 ModInfo* amlmodinfo = &modinfoLocal;
 
+// يجب أن يكون قبل Config لأن Config::Config يستخدم icfg
+static CFG icfgLocal; ICFG* icfg = &icfgLocal;
+
 static Config cfgLocal("ModLoaderCore");
 Config* cfg = &cfgLocal;
-static CFG icfgLocal; ICFG* icfg = &icfgLocal;
 
 inline size_t __strlen(const char *str)
 {
