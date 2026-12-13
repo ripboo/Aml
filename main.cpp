@@ -178,9 +178,7 @@ ModInfo* amlmodinfo = &modinfoLocal;
 
 // يجب أن يكون قبل Config لأن Config::Config يستخدم icfg
 static CFG icfgLocal; ICFG* icfg = &icfgLocal;
-
-static Config cfgLocal("ModLoaderCore");
-Config* cfg = &cfgLocal;
+Config* cfg = NULL;   // بدون static، لأن باقي الملفات تستخدم extern Config* cfg
 
 inline size_t __strlen(const char *str)
 {
@@ -800,6 +798,7 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
     /* AML Config */
     logger->Info("Reading core config...");
     bool bConfigAlreadyExists = CoreConfigFileExists();
+    if(!cfg) cfg = new Config("ModLoaderCore");
     cfg->Init();
 
     // 1 = تفعيل تجديد وحفظ ModLoaderCore، 0 = إيقاف تجديده وحفظه
