@@ -11,8 +11,11 @@
 #include <android/looper.h> // ALooper
 #include <dlfcn.h>
 #include <limits.h>
+#include <errno.h>
 #include <vector>
 #include <string>
+#include <unordered_map>
+#include <sys/system_properties.h>
 
 #include <aml.h>
 #include <defines.h>
@@ -23,10 +26,6 @@
 #include <mod/config.h>
 
 #include <jnifn.h>
-
-#ifdef __IL2CPPUTILS
-    #include <il2cpp/functions.h>
-#endif
 
 // Should be after config.h in main.cpp
 #include <icfg_desc.h>
@@ -63,6 +62,111 @@ char g_szInternalStoragePath[256]{0},
      g_szNewsString[512]{0};
 const char* g_szDataDir = g_szDataDirPath;
 char g_szUserAgent[256]{0};
+
+// خيارات التحكم بملف ModLoaderCore (0 = إيقاف، 1 = تفعيل)
+static int g_nUpdateCoreConfig = 1;
+static int g_nShowModsDetailsInConfig = 0;
+static std::vector<std::string> g_ReportLoadedMods;
+static std::vector<std::string> g_ReportCopiedOrReplaced;
+static std::vector<std::string> g_ReportSkippedUnchanged;
+static std::vector<std::string> g_ReportDeletedMods;
+
+static void ResetModsDetailsTracking()
+{
+    g_ReportLoadedMods.clear();
+    g_ReportCopiedOrReplaced.clear();
+    g_ReportSkippedUnchanged.clear();
+    g_ReportDeletedMods.clear();
+}
+
+static bool CoreConfigFileExists()
+{
+    if(g_szCfgPath[0] == 0) return false;
+    char pathBuf[AML_PATH_MAX];
+    const char* exts[] = { ".ini", ".cfg", "" };
+    for(int i = 0; i < 3; ++i)
+    {
+        int len = snprintf(pathBuf, sizeof(pathBuf), "%s/ModLoaderCore%s", g_szCfgPath, exts[i]);
+        if(len > 0 && len < (int)sizeof(pathBuf) && access(pathBuf, F_OK) == 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void WriteModsDetailsToCoreConfig(Config* targetCfg)
+{
+    if(!targetCfg || g_nShowModsDetailsInConfig == 0) return;
+
+    char keyBuf[KEY_SECTION_BUFFER_C];
+
+    // 1. المودات التي تم تحميلها
+    if(g_ReportLoadedMods.empty())
+    {
+        targetCfg->Bind("Status", "", "LoadedMods")->SetString("NoModsLoaded");
+        targetCfg->ClearLast();
+    }
+    else
+    {
+        targetCfg->Bind("Count", 0, "LoadedMods")->SetInt((int)g_ReportLoadedMods.size());
+        targetCfg->ClearLast();
+        for(size_t i = 0; i < g_ReportLoadedMods.size(); ++i)
+        {
+            snprintf(keyBuf, sizeof(keyBuf), "Mod_%zu", i + 1);
+            targetCfg->Bind(keyBuf, "", "LoadedMods")->SetString(g_ReportLoadedMods[i].c_str());
+            targetCfg->ClearLast();
+        }
+    }
+
+    // 2. ما تم نسخه أو استبداله أو عدم استبداله
+    if(g_ReportCopiedOrReplaced.empty())
+    {
+        targetCfg->Bind("ReplacedStatus", "", "CopiedOrReplaced")->SetString("NothingCopiedOrReplaced");
+        targetCfg->ClearLast();
+    }
+    else
+    {
+        targetCfg->Bind("ReplacedCount", 0, "CopiedOrReplaced")->SetInt((int)g_ReportCopiedOrReplaced.size());
+        targetCfg->ClearLast();
+        for(size_t i = 0; i < g_ReportCopiedOrReplaced.size(); ++i)
+        {
+            snprintf(keyBuf, sizeof(keyBuf), "Action_%zu", i + 1);
+            targetCfg->Bind(keyBuf, "", "CopiedOrReplaced")->SetString(g_ReportCopiedOrReplaced[i].c_str());
+            targetCfg->ClearLast();
+        }
+    }
+
+    if(!g_ReportSkippedUnchanged.empty())
+    {
+        targetCfg->Bind("UnchangedCount", 0, "CopiedOrReplaced")->SetInt((int)g_ReportSkippedUnchanged.size());
+        targetCfg->ClearLast();
+        for(size_t i = 0; i < g_ReportSkippedUnchanged.size(); ++i)
+        {
+            snprintf(keyBuf, sizeof(keyBuf), "Unchanged_%zu", i + 1);
+            targetCfg->Bind(keyBuf, "", "CopiedOrReplaced")->SetString(g_ReportSkippedUnchanged[i].c_str());
+            targetCfg->ClearLast();
+        }
+    }
+
+    // 3. ما تم حذفه أو عدم حذفه
+    if(g_ReportDeletedMods.empty())
+    {
+        targetCfg->Bind("DeletedStatus", "", "DeletedMods")->SetString("NothingDeleted");
+        targetCfg->ClearLast();
+    }
+    else
+    {
+        targetCfg->Bind("DeletedCount", 0, "DeletedMods")->SetInt((int)g_ReportDeletedMods.size());
+        targetCfg->ClearLast();
+        for(size_t i = 0; i < g_ReportDeletedMods.size(); ++i)
+        {
+            snprintf(keyBuf, sizeof(keyBuf), "Deleted_%zu", i + 1);
+            targetCfg->Bind(keyBuf, "", "DeletedMods")->SetString(g_ReportDeletedMods[i].c_str());
+            targetCfg->ClearLast();
+        }
+    }
+}
 
 jobject appContext = NULL;
 JNIEnv* g_env = NULL;
@@ -233,7 +337,7 @@ void LoadMods(const char* path)
         logger->Info("Loading mods from %s", path);
         struct dirent *diread; void* handle;
         const char* gameName = HasFakeAppName() ? g_szFakeAppName : g_szAppName;
-        
+
         // قائمة لتخزين أسماء الملفات الموجودة حالياً في مجلد المصدر (لتنظيف الملفات المحذوفة لاحقاً)
         std::vector<std::string> sourceFiles;
 
@@ -256,28 +360,51 @@ void LoadMods(const char* path)
                 continue;
             }
 
-            // تحقق مما إذا كان يجب نسخ الملف (فقط عند عدم وجوده أو عند وجود تحديث للمود)
+            // تحقق مما إذا كان يجب نسخ الملف (عند عدم وجوده أو عند تغير الحجم أو تاريخ التعديل)
             struct stat srcStat, dstStat;
             bool shouldCopy = true;
+            bool existedInData = false;
 
-            if (stat(buf, &srcStat) == 0 && stat(dataBuf, &dstStat) == 0)
+            if (stat(buf, &srcStat) != 0)
             {
-                // إذا كان الملف المنسوخ سابقاً موجوداً وله نفس تاريخ التعديل أو أحدث، لا تقم بالنسخ مجدداً
-                if (dstStat.st_mtime >= srcStat.st_mtime)
+                logger->Error("Skipping mod %s: failed to stat source file", diread->d_name);
+                continue;
+            }
+
+            if (stat(dataBuf, &dstStat) == 0)
+            {
+                existedInData = true;
+                // لا نعيد النسخ إلا إذا اختلف الحجم أو كان ملف المصدر أحدث من الوجهة
+                if (dstStat.st_size == srcStat.st_size && dstStat.st_mtime >= srcStat.st_mtime)
                 {
                     shouldCopy = false;
                 }
             }
+            else if (errno != ENOENT)
+            {
+                logger->Error("Warning: failed to stat destination %s (errno=%d), attempting copy", dataBuf, errno);
+            }
 
             if (shouldCopy)
             {
-                chmod(dataBuf, S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IWGRP | S_IXGRP);
                 if(!CopyFileFaster(buf, dataBuf) && !CopyFile(buf, dataBuf))
                 {
                     logger->Error("File %s failed to be copied!", diread->d_name);
                     continue;
                 }
                 chmod(dataBuf, S_IRUSR | S_IWUSR | S_IXUSR | S_IRGRP | S_IWGRP | S_IXGRP);
+
+                if(g_nShowModsDetailsInConfig != 0)
+                {
+                    std::string entry = existedInData
+                        ? (std::string("Replaced: ") + diread->d_name)
+                        : (std::string("Copied: ") + diread->d_name);
+                    g_ReportCopiedOrReplaced.push_back(entry);
+                }
+            }
+            else if(g_nShowModsDetailsInConfig != 0)
+            {
+                g_ReportSkippedUnchanged.push_back(diread->d_name);
             }
 
             handle = dlopen(dataBuf, RTLD_NOW); // تحميل المود في الذاكرة
@@ -286,7 +413,7 @@ void LoadMods(const char* path)
                 logger->Error("Failed to load mod %s: %s", diread->d_name, dlerror());
                 continue;
             }
-            
+
             bool keepLoaded = false;
             modInfoFn = (GetModInfoFn)dlsym(handle, "__GetModInfo");
             if(modInfoFn != NULL)
@@ -311,6 +438,10 @@ void LoadMods(const char* path)
                     else
                     {
                         logger->Info("Mod (GUID %s) has been preprocessed.", pModInfo->GUID());
+                        if(g_nShowModsDetailsInConfig != 0)
+                        {
+                            g_ReportLoadedMods.push_back(std::string(diread->d_name) + " (" + pModInfo->GUID() + ")");
+                        }
                         keepLoaded = true;
                     }
                 }
@@ -345,10 +476,14 @@ void LoadMods(const char* path)
                 if(!foundInSource)
                 {
                     char deletePath[AML_PATH_MAX];
-                    snprintf(deletePath, sizeof(deletePath), "%s/%s", g_szDataDir, diread->d_name);
-                    if(remove(deletePath) == 0)
+                    int delLen = snprintf(deletePath, sizeof(deletePath), "%s/%s", g_szDataDir, diread->d_name);
+                    if(delLen > 0 && delLen < (int)sizeof(deletePath) && remove(deletePath) == 0)
                     {
                         logger->Info("Cleaned up removed mod from data: %s", diread->d_name);
+                        if(g_nShowModsDetailsInConfig != 0)
+                        {
+                            g_ReportDeletedMods.push_back(diread->d_name);
+                        }
                     }
                 }
             }
@@ -662,7 +797,23 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
 
     /* AML Config */
     logger->Info("Reading core config...");
+    bool bConfigAlreadyExists = CoreConfigFileExists();
     cfg->Init();
+
+    // 1 = تفعيل تجديد وحفظ ModLoaderCore، 0 = إيقاف تجديده وحفظه
+    ConfigEntry* pUpdateCfgEntry = cfg->Bind("UpdateCoreConfig", 1);
+    g_nUpdateCoreConfig = pUpdateCfgEntry->GetInt() ? 1 : 0;
+    pUpdateCfgEntry->SetInt(g_nUpdateCoreConfig);
+    cfg->ClearLast();
+
+    // 1 = إظهار تفاصيل المودات المحمّلة والمستبدلة والمحذوفة داخل ModLoaderCore، 0 = إخفاء
+    ConfigEntry* pDetailsEntry = cfg->Bind("ShowModsDetailsInConfig", 0);
+    g_nShowModsDetailsInConfig = pDetailsEntry->GetInt() ? 1 : 0;
+    pDetailsEntry->SetInt(g_nShowModsDetailsInConfig);
+    cfg->ClearLast();
+
+    ResetModsDetailsTracking();
+
     cfg->Bind("Author", "")->SetString("RusJJ aka [-=KILL MAN=-]"); cfg->ClearLast();
     cfg->Bind("Discord", "")->SetString("https://discord.gg/2MY7W39kBg"); cfg->ClearLast();
     bool bHasChangedCfgAuthor = cfg->IsValueChanged();
@@ -688,8 +839,6 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
     g_bDumpAllThreads = cfg->GetBool("CrashLogFromAllThreads", true, "DevTools");
     g_bEHUnwind = cfg->GetBool("EHUnwindCrashLog", false, "DevTools");
     g_bMoreRegsInfo = cfg->GetBool("MoreRegistersInfo", true, "DevTools");
-
-    cfg->Save();
 
     /* Android version */
     char sdk_ver_str[92];
@@ -730,10 +879,6 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
 
     /* Mods */
     logger->Info("Working with mods...");
-    #ifdef __IL2CPPUTILS
-        logger->Info("IL2CPP: Attempting to initialize IL2CPP-Utils");
-        IL2CPP::Func::HookFunctions();
-    #endif
     if(!g_bNoMods)
     {
         MLS::LoadFile();
@@ -756,9 +901,6 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
     #ifdef __XDL
         g_pAML->AddFeature("XDL");
     #endif
-    #ifdef __IL2CPPUTILS
-        g_pAML->AddFeature("IL2CPP");
-    #endif
     if(g_pAML->IsGameFaked()) g_pAML->AddFeature("FAKEGAME");
     if(bHasChangedCfgAuthor) g_pAML->AddFeature("STEALER");
     if(!logger->HasOutput()) g_pAML->AddFeature("NOLOGGING");
@@ -772,6 +914,13 @@ void StartAMLRightNow(const char* libName1 = NULL, const char* libName2 = NULL)
         logger->Info("Mods were launched!");
     }
     pLastModProcessed = NULL;
+
+    // كتابة تفاصيل المودات وحفظ ملف ModLoaderCore إذا كان التجديد مفعلاً (1) أو عند إنشائه لأول مرة
+    if(g_nUpdateCoreConfig != 0 || !bConfigAlreadyExists)
+    {
+        WriteModsDetailsToCoreConfig(cfg);
+        cfg->Save();
+    }
 
     #ifdef AML32
         snprintf(g_szUserAgent, sizeof(g_szUserAgent), "AndroidModLoader/%s (Android; ARM; ARM32)", amlmodinfo->VersionString());
