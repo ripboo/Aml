@@ -41,14 +41,20 @@
         void (*_name)(__VA_ARGS__);                                 \
         void HookOf_##_name(__VA_ARGS__)
     /* Just a hook of a function */
-    #define HOOK(_name, _fnAddr)                                    \
-        ARMPatch::Hook((void*)(_fnAddr), (void*)(&HookOf_##_name), (void**)(&_name));
+    #ifndef HOOK
+        #define HOOK(_name, _fnAddr)                                    \
+            ARMPatch::Hook((void*)(_fnAddr), (void*)(&HookOf_##_name), (void**)(&_name));
+    #endif
     /* Just a hook of a function (but simpler usage) */
-    #define HOOKSYM(_name, _libHndl, _fnSym)                        \
-        ARMPatch::Hook((void*)(ARMPatch::GetSym(_libHndl, _fnSym)), (void*)(&HookOf_##_name), (void**)(&_name));
+    #ifndef HOOKSYM
+        #define HOOKSYM(_name, _libHndl, _fnSym)                        \
+            ARMPatch::Hook((void*)(ARMPatch::GetSym(_libHndl, _fnSym)), (void*)(&HookOf_##_name), (void**)(&_name));
+    #endif
     /* Just a hook of a function located in PLT section (by address!) */
-    #define HOOKPLT(_name, _fnAddr)                                 \
-        ARMPatch::HookPLT((void*)(_fnAddr), (void*)(&HookOf_##_name), (void**)(&_name));
+    #ifndef HOOKPLT
+        #define HOOKPLT(_name, _fnAddr)                                 \
+            ARMPatch::HookPLT((void*)(_fnAddr), (void*)(&HookOf_##_name), (void**)(&_name));
+    #endif
 #endif
 
 #define ARMPATCH_VER 2
